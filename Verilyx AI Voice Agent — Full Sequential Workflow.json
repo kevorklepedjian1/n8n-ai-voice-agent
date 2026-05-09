@@ -1,0 +1,1972 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-agent-form-submit",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "7405d670-1a8a-46dd-878f-d42fb2972f1b",
+      "name": "Form Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        144
+      ],
+      "webhookId": "1bd56ee3-38b2-4b18-b3d8-97abf3ccee78",
+      "notes": "Entry point — receives form submissions (name, phone, email, website, language, business_type)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\nconst phone = (body.phone || '').replace(/[^+\\d]/g, '');\nconst email = (body.email || '').toLowerCase().trim();\nconst name = (body.name || 'User').trim();\nconst website = (body.website || '').trim();\nconst language = (body.language || 'en').toLowerCase();\nconst businessType = (body.business_type || 'general').trim();\nconst hasWebsite = website.length > 3 && website.startsWith('http');\n\nif (!phone || phone.length < 7) throw new Error('Invalid phone number: ' + phone);\nif (!email.includes('@')) throw new Error('Invalid email: ' + email);\n\nreturn [{\n  json: {\n    phone,\n    email,\n    name,\n    website,\n    language,\n    businessType,\n    hasWebsite,\n    submittedAt: new Date().toISOString(),\n    sessionId: 'sess_' + Math.random().toString(36).substr(2, 12)\n  }\n}];"
+      },
+      "id": "e2f6722e-3788-4dc6-a8c5-402712e1f64f",
+      "name": "Validate & Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -736,
+        144
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\":\"received\",\"message\":\"Thank you! Our AI agent will call you shortly.\",\"sessionId\":\"{{$json.sessionId}}\"}",
+        "options": {}
+      },
+      "id": "fcb93e49-c937-4e14-bb5c-99df2a8575f6",
+      "name": "Respond to Form Immediately",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        -512,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.hasWebsite}}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2061a873-ec3e-435c-98b8-364be1cdd206",
+      "name": "Route: Has Website?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        -512,
+        240
+      ],
+      "notes": "Output 0 = has website (scrape + research). Output 1 (fallthrough) = no website, skip enrichment."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/v1/people/match",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Cache-Control",
+              "value": "no-cache"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "api_key",
+              "value": "f7b8c9d0-e1f2-3a4b-5c6d-7e8f9a0b1c2d"
+            },
+            {
+              "name": "email",
+              "value": "={{$('Validate & Normalize Input').first().json.email}}"
+            },
+            {
+              "name": "reveal_personal_emails",
+              "value": false
+            },
+            {
+              "name": "reveal_phone_number",
+              "value": false
+            }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "178710de-6791-4968-a5fe-3b06b644d379",
+      "name": "Apollo — Enrich Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -288,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "id": "cf95e07e-e507-4902-99ca-de5a9e7f0f24",
+      "name": "Merge Enrichment Data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        -64,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const validated = $('Validate & Normalize Input').first().json;\n\nlet crawlerData = {};\nlet tavilyData = {};\nlet apolloData = {};\nlet hunterData = {};\n\ntry { crawlerData = $('Custom Crawler — Scrape Website').first()?.json || {}; } catch(e) {}\ntry { tavilyData = $('Tavily — Web Research').first()?.json || {}; } catch(e) {}\ntry { apolloData = $('Apollo — Enrich Lead').first()?.json?.person || {}; } catch(e) {}\ntry { hunterData = $('Hunter — Verify Email').first()?.json?.data || {}; } catch(e) {}\n\nconst scraped = crawlerData.content || crawlerData.text || '';\nconst tavilyResults = (tavilyData.results || []).map(r => r.content).join(' ').slice(0, 1200);\nconst businessContext = scraped.slice(0, 2000) || tavilyResults || 'No website data available. Use discovery questions during the call.';\n\nconst apolloTitle = apolloData.title || '';\nconst apolloCompany = apolloData.organization?.name || validated.businessType;\nconst emailVerified = hunterData.result === 'deliverable';\n\nreturn [{\n  json: {\n    ...validated,\n    businessContext,\n    apolloTitle,\n    apolloCompany,\n    emailVerified,\n    hasWebsiteData: scraped.length > 100,\n    readyForCall: true\n  }\n}];"
+      },
+      "id": "166fff4e-613c-4602-8de0-b79991253dbe",
+      "name": "Build Business Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "content": "You are an expert voice agent script writer for Verilyx, an AI automation company. Create a natural, conversational opening script for an outbound AI voice call.\n\nRules:\n- Be warm, professional, and concise\n- Introduce the AI agent as 'Aria from Verilyx'\n- Mention you're following up on their recent form submission\n- Respond in the user's language (provided below)\n- If no business context is available (hasContext=false), include 3 smart discovery questions\n- Opening must be under 120 words\n- Include guidance notes on what keywords/signals to listen for\n\nOutput ONLY valid JSON in this exact shape:\n{\"opening\": \"string\", \"questions\": [\"string\"], \"keywords_to_listen_for\": [\"string\"], \"language\": \"string\"}",
+              "role": "system"
+            },
+            {
+              "content": "Contact name: {{$json.name}}\nBusiness: {{$json.apolloCompany}}\nTitle: {{$json.apolloTitle}}\nBusiness type: {{$json.businessType}}\nLanguage: {{$json.language}}\nHas website context: {{$json.hasWebsiteData}}\nBusiness info summary: {{$json.businessContext.slice(0,800)}}"
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 600,
+          "temperature": 0.7
+        }
+      },
+      "id": "39a9a36d-1cf6-4a95-bb53-1b9bdb477b08",
+      "name": "Generate AI Call Script",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [
+        384,
+        240
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "4vQf6EbOxrfAjGO8",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.message?.content\n  || $input.first().json.choices?.[0]?.message?.content\n  || '{}';\n\nlet parsed;\ntry {\n  const cleaned = raw.replace(/```json|```/g, '').trim();\n  parsed = JSON.parse(cleaned);\n} catch(e) {\n  parsed = { opening: raw, questions: [], keywords_to_listen_for: [], language: 'en' };\n}\n\nconst baseData = $('Build Business Context').first().json;\n\nreturn [{\n  json: {\n    ...baseData,\n    callScript: parsed,\n    opening: parsed.opening || 'Hello, this is Aria from Verilyx. How can I help you today?',\n    agentQuestions: parsed.questions || [],\n    listenFor: parsed.keywords_to_listen_for || []\n  }\n}];"
+      },
+      "id": "0362aa4b-34c0-4daf-ae0f-db3f9bc4a2bb",
+      "name": "Parse Call Script",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        736,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/TxGEqnHWrfWFTfGW9XjX",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xi-api-key",
+              "value": "xi_REPLACE_WITH_YOUR_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "audio/mpeg"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{$json.opening}}"
+            },
+            {
+              "name": "model_id",
+              "value": "eleven_multilingual_v2"
+            },
+            {
+              "name": "voice_settings",
+              "value": "={\"stability\": 0.5, \"similarity_boost\": 0.8, \"style\": 0.2, \"use_speaker_boost\": true}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 12000
+        }
+      },
+      "id": "99ea8159-5657-4768-9fc2-1bc7d956ea22",
+      "name": "ElevenLabs — Create TTS Opening",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://verilyx-voice.s3.eu-central-1.amazonaws.com/audio/{{$('Parse Call Script').first().json.sessionId}}-opening.mp3",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "audio/mpeg"
+            },
+            {
+              "name": "x-amz-acl",
+              "value": "public-read"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "bafb2f2b-9912-4d7c-9cf9-59a519d77911",
+      "name": "Upload Audio to S3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1184,
+        240
+      ],
+      "notes": "Uses AWS SDK v4 signature. Configure AWS credentials via n8n credential store, not hardcoded headers."
+    },
+    {
+      "parameters": {
+        "resource": "call",
+        "from": "+12133456789",
+        "to": "={{$('Parse Call Script').first().json.phone}}",
+        "message": "={{$('Parse Call Script').first().json.message}}",
+        "options": {}
+      },
+      "id": "004a2b2a-4191-492d-9880-5ff9185e2f0b",
+      "name": "Twilio — Make Outbound Call",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        1408,
+        240
+      ],
+      "credentials": {
+        "twilioApi": {
+          "id": "Ow9zV4NXhxxPqkmd",
+          "name": "Twilio account"
+        }
+      },
+      "notes": "Fake Twilio number +12133456789. Replace with your real Twilio number. Recording callback sends to recording-complete webhook."
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "__rl": true,
+          "value": "appX7mKpNqRsT3uVwY9z",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblCalls2024VoiceAgent",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "session_id": "={{$('Parse Call Script').first().json.sessionId}}",
+            "name": "={{$('Parse Call Script').first().json.name}}",
+            "phone": "={{$('Parse Call Script').first().json.phone}}",
+            "email": "={{$('Parse Call Script').first().json.email}}",
+            "website": "={{$('Parse Call Script').first().json.website}}",
+            "language": "={{$('Parse Call Script').first().json.language}}",
+            "business_type": "={{$('Parse Call Script').first().json.businessType}}",
+            "company": "={{$('Parse Call Script').first().json.apolloCompany}}",
+            "title": "={{$('Parse Call Script').first().json.apolloTitle}}",
+            "email_verified": "={{$('Parse Call Script').first().json.emailVerified}}",
+            "call_sid": "={{$json.sid}}",
+            "call_status": "initiated",
+            "business_context": "={{$('Parse Call Script').first().json.businessContext}}",
+            "agent_questions": "={{JSON.stringify($('Parse Call Script').first().json.agentQuestions)}}",
+            "listen_for": "={{JSON.stringify($('Parse Call Script').first().json.listenFor)}}",
+            "has_website_data": "={{$('Parse Call Script').first().json.hasWebsiteData}}",
+            "created_at": "={{new Date().toISOString()}}"
+          }
+        },
+        "options": {}
+      },
+      "id": "e9c9ce6b-2c93-4bbb-bb3e-93931f0d284e",
+      "name": "Airtable — Save Call Initiated",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1632,
+        240
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "USPvLXMy9kdZopCG",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "call-status",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "9cede23d-46dc-431f-a23a-f7204e562903",
+      "name": "Call Status Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        944
+      ],
+      "webhookId": "28935e36-2c6c-484f-86e9-82921fe47ab6",
+      "notes": "Twilio posts call status updates here. Routes on CallStatus field."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.body.CallStatus}}",
+                    "rightValue": "completed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "completed"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.body.CallStatus}}",
+                    "rightValue": "no-answer",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "no_answer"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.body.CallStatus}}",
+                    "rightValue": "busy",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "busy"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "819dc747-9f3a-4c4a-aa5e-1d03e06083ba",
+      "name": "Route Call Outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        -736,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "minutes"
+      },
+      "id": "b1a393e9-a310-4f6f-9149-b21acaf1b9db",
+      "name": "No-Answer: Wait 30min",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -512,
+        848
+      ],
+      "webhookId": "accf876a-4a65-4a65-8e26-79d33f623ee8"
+    },
+    {
+      "parameters": {
+        "resource": "call",
+        "from": "+12133456789",
+        "to": "={{$json.body.To || $('Parse Call Script').first()?.json?.phone}}",
+        "message": "={{$json.body.To || $('Parse Call Script').first()?.json?.message}}",
+        "options": {}
+      },
+      "id": "6e0a84dd-6efd-4e7e-be75-c3ab71d0e940",
+      "name": "Twilio — Retry Call (Attempt 2)",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        -288,
+        848
+      ],
+      "credentials": {
+        "twilioApi": {
+          "id": "Ow9zV4NXhxxPqkmd",
+          "name": "Twilio account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "from": "+12133456782",
+        "to": "={{$json.body.To || $('Parse Call Script').first()?.json?.phone}}",
+        "options": {}
+      },
+      "id": "aa56ca89-d5d8-4f9c-8438-6ce3725a3c35",
+      "name": "Twilio — Busy SMS Fallback",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        -512,
+        1040
+      ],
+      "credentials": {
+        "twilioApi": {
+          "id": "Ow9zV4NXhxxPqkmd",
+          "name": "Twilio account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "appX7mKpNqRsT3uVwY9z",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblCalls2024VoiceAgent",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "call_status": "={{$json.body?.CallStatus || 'failed'}}",
+            "updated_at": "={{new Date().toISOString()}}"
+          }
+        },
+        "options": {}
+      },
+      "id": "3ab3e6cd-3b50-47aa-9fdc-c364b94775cd",
+      "name": "Airtable — Update Failed Status",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        -288,
+        1040
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "USPvLXMy9kdZopCG",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-agent-turn",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "8b3a292e-c894-483f-b137-d95a8e7246b4",
+      "name": "Inbound Call Turn Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        1368
+      ],
+      "webhookId": "d6e697c5-fc9c-4952-b4e1-44af591ff065",
+      "notes": "Receives each SpeechResult from Twilio Gather. One call per conversational turn."
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\nconst sessionId = $input.first().json.query?.session || body.session || 'unknown';\nconst speechResult = body.SpeechResult || '';\nconst callSid = body.CallSid || '';\nconst confidence = parseFloat(body.Confidence || '0.0');\nconst turnNumber = parseInt($input.first().json.query?.turnNumber || body.turnNumber || '1');\n\nreturn [{\n  json: {\n    sessionId,\n    speechResult,\n    callSid,\n    confidence,\n    turnNumber,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "de0c967a-a82d-42fb-91f9-7bc553cb9a48",
+      "name": "Parse Turn Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -736,
+        1368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "appX7mKpNqRsT3uVwY9z",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblCalls2024VoiceAgent",
+          "mode": "id"
+        },
+        "filterByFormula": "={session_id}=\"{{$json.sessionId}}\"",
+        "options": {
+          "fields": [
+            "session_id",
+            "name",
+            "email",
+            "phone",
+            "language",
+            "business_type",
+            "company",
+            "business_context",
+            "call_status",
+            "agent_questions",
+            "listen_for"
+          ]
+        }
+      },
+      "id": "a6390218-3d57-4385-ae26-23f98172969b",
+      "name": "Airtable — Load Session",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        -512,
+        1368
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "USPvLXMy9kdZopCG",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const session = $('Airtable — Load Session').first()?.json?.fields || {};\nconst turn = $('Parse Turn Input').first().json;\n\nconst systemPrompt = `You are Aria, a professional and warm AI voice assistant for Verilyx, an AI automation agency.\n\nContact: ${session.name || 'the caller'}\nCompany: ${session.company || 'their company'}\nBusiness type: ${session.business_type || 'general'}\nLanguage: ${session.language || 'en'}\nBusiness context: ${(session.business_context || '').slice(0, 1000)}\nDiscovery questions to work through: ${session.agent_questions || '[]'}\nKeywords to listen for: ${session.listen_for || '[]'}\n\nRules:\n- Respond ONLY in the contact's language (${session.language || 'en'})\n- Keep responses concise — this is a phone call, 2-3 sentences max per turn\n- If the caller wants to book a meeting, use the Cal.com booking tool\n- If the caller wants a solution or proposal, use the generate_solution tool\n- If you have gathered enough info or the caller says goodbye, end your response with the token END_CALL\n- Never mention you are an AI unless directly asked\n- Be genuinely helpful, not salesy`;\n\nreturn [{\n  json: {\n    systemPrompt,\n    sessionId: turn.sessionId,\n    speechResult: turn.speechResult,\n    turnNumber: turn.turnNumber,\n    language: session.language || 'en',\n    name: session.name || 'there',\n    email: session.email || '',\n    phone: session.phone || ''\n  }\n}];"
+      },
+      "id": "67216057-76a4-4afe-b572-e7805c3199c4",
+      "name": "Build Agent Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -288,
+        1368
+      ]
+    },
+    {
+      "parameters": {
+        "text": "={{$json.speechResult}}",
+        "options": {
+          "maxIterations": 5,
+          "returnIntermediateSteps": false
+        }
+      },
+      "id": "ff815d6d-95dd-44cc-afde-d52cdb112bdc",
+      "name": "AI Agent — Conversational Turn",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        120,
+        1368
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "maxTokens": 300,
+          "temperature": 0.5
+        }
+      },
+      "id": "343ba620-edce-4b61-8435-8d4a0057d0eb",
+      "name": "OpenAI GPT-4o Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.1,
+      "position": [
+        -64,
+        1592
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "4vQf6EbOxrfAjGO8",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{$('Parse Turn Input').first().json.sessionId}}",
+        "contextWindowLength": 8
+      },
+      "id": "34cef675-d512-4297-b70e-0105c4ad03e7",
+      "name": "Conversation Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        64,
+        1592
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.tavily.com/search",
+        "sendBody": true,
+        "parametersBody": {
+          "values": [
+            {
+              "name": "api_key"
+            },
+            {
+              "name": "max_results"
+            }
+          ]
+        },
+        "placeholderDefinitions": {
+          "values": [
+            {
+              "name": "query",
+              "description": "The search query to look up current information on the web",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "0c64427a-8421-446c-92d3-7ecc5f32f901",
+      "name": "Tool: Search Web (Tavily)",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        192,
+        1592
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.cal.com/v1/bookings",
+        "sendHeaders": true,
+        "parametersHeaders": {
+          "values": [
+            {
+              "name": "Authorization"
+            },
+            {
+              "name": "Content-Type"
+            }
+          ]
+        },
+        "sendBody": true,
+        "parametersBody": {
+          "values": [
+            {
+              "name": "eventTypeId"
+            }
+          ]
+        },
+        "placeholderDefinitions": {
+          "values": [
+            {
+              "name": "datetime",
+              "description": "ISO 8601 datetime for the booking (e.g. 2025-06-01T14:00:00Z)",
+              "type": "string"
+            },
+            {
+              "name": "name",
+              "description": "Full name of the person booking",
+              "type": "string"
+            },
+            {
+              "name": "email",
+              "description": "Email address of the person booking",
+              "type": "string"
+            },
+            {
+              "name": "notes",
+              "description": "Meeting agenda or notes from the call",
+              "type": "string"
+            },
+            {
+              "name": "timezone",
+              "description": "Timezone string such as Europe/Beirut or America/New_York",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "45884464-d4a6-49b2-9b7b-3bfc7f110e85",
+      "name": "Tool: Book Appointment (Cal.com)",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        320,
+        1592
+      ]
+    },
+    {
+      "parameters": {
+        "name": "generate_solution",
+        "description": "Generate a custom solution plan or recommendation for the user based on their business problem. Use when the caller requests a proposal, plan, or solution. Input JSON: {\"problem\": \"string\", \"context\": \"string\", \"format\": \"summary|detailed\"}",
+        "jsCode": "const input = JSON.parse(query);\nconst { problem, context, format } = input;\nconst solution = `Solution for: ${problem}\\n\\nContext: ${context}\\n\\nRecommended approach:\\n1. Audit current state and identify bottlenecks\\n2. Define quick wins achievable in 2 weeks\\n3. Implement automation layer (n8n + AI)\\n4. Measure impact and iterate\\n\\nEstimated ROI: 3-5x time savings in target workflows.\\n\\nFormat: ${format || 'summary'}`;\nreturn { solution, ready: true, format: format || 'summary', generatedAt: new Date().toISOString() };"
+      },
+      "id": "fc0bf208-afda-4508-a772-0bda48ee6e42",
+      "name": "Tool: Generate Solution",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        1592
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "appX7mKpNqRsT3uVwY9z",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblCalls2024VoiceAgent",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "last_turn_number": "={{$('Build Agent Context').first().json.turnNumber}}",
+            "last_agent_response": "={{$('AI Agent — Conversational Turn').first().json.output}}",
+            "last_user_speech": "={{$('Parse Turn Input').first().json.speechResult}}",
+            "call_status": "in_progress",
+            "updated_at": "={{new Date().toISOString()}}"
+          }
+        },
+        "options": {}
+      },
+      "id": "ce40bf0d-1655-428d-9b72-23508662ba4d",
+      "name": "Airtable — Log Turn",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        656,
+        1272
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "USPvLXMy9kdZopCG",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://verilyx-voice.s3.eu-central-1.amazonaws.com/audio/{{$('Parse Turn Input').first().json.sessionId}}-turn-{{$('Parse Turn Input').first().json.turnNumber}}.mp3",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "audio/mpeg"
+            },
+            {
+              "name": "x-amz-acl",
+              "value": "public-read"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "9320bca6-a94f-4e15-a307-d49341285907",
+      "name": "Upload Turn Audio to S3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        1464
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const agentOutput = $('AI Agent — Conversational Turn').first().json.output || '';\nconst sessionId = $('Parse Turn Input').first().json.sessionId;\nconst currentTurn = $('Parse Turn Input').first().json.turnNumber || 1;\nconst nextTurn = currentTurn + 1;\nconst language = $('Airtable — Load Session').first()?.json?.fields?.language || 'en';\n\nconst isEndCall = agentOutput.includes('END_CALL')\n  || agentOutput.toLowerCase().includes('goodbye')\n  || agentOutput.toLowerCase().includes('au revoir')\n  || agentOutput.toLowerCase().includes('وداعاً')\n  || agentOutput.toLowerCase().includes('على رؤية')\n  || agentOutput.toLowerCase().includes('adios');\n\nconst audioUrl = `https://verilyx-voice.s3.eu-central-1.amazonaws.com/audio/${sessionId}-turn-${currentTurn}.mp3`;\nconst nextUrl = `https://hetzner.verilyx.io/webhook/voice-agent-turn?session=${encodeURIComponent(sessionId)}&turnNumber=${nextTurn}`;\n\nlet twiml;\nif (isEndCall) {\n  twiml = `<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Play>${audioUrl}</Play><Hangup/></Response>`;\n} else {\n  const langMap = { en: 'en-US', ar: 'ar-SA', fr: 'fr-FR', es: 'es-ES', de: 'de-DE' };\n  const ttsLang = langMap[language] || 'en-US';\n  twiml = `<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Play>${audioUrl}</Play><Gather input=\"speech\" action=\"${nextUrl}\" method=\"POST\" speechTimeout=\"auto\" language=\"${ttsLang}\" timeout=\"6\"><Say voice=\"Polly.Joanna\">Please go ahead.</Say></Gather><Redirect method=\"POST\">${nextUrl}</Redirect></Response>`;\n}\n\nreturn [{ json: { twiml, isEndCall, agentOutput, sessionId, turnNumber: nextTurn } }];"
+      },
+      "id": "4e80e860-58ba-41da-a144-4a1dd9f89c8e",
+      "name": "Build TwiML Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        1464
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{$json.twiml}}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "4d20df01-ac0c-464f-b6ac-f958edef19f7",
+      "name": "Respond TwiML to Twilio",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1328,
+        1464
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "recording-complete",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "eda19e33-ee60-43f5-b41e-c412df30450c",
+      "name": "Recording Complete Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        2008
+      ],
+      "webhookId": "2070aad8-87da-4490-9e18-cfe0c987b76b",
+      "notes": "Twilio sends RecordingUrl here when call recording is ready."
+    },
+    {
+      "parameters": {
+        "modelId": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "content": "You are a post-call analyst for Verilyx, an AI automation agency. Analyse this call transcript and return structured data.\n\nExtract:\n1. summary — 3-sentence summary of the call\n2. intent — ONE of: booking | solution | info | followup | declined\n3. actions — array of concrete next steps discussed\n4. sentiment — ONE of: positive | neutral | negative\n5. booking_details — object with datetime, timezone if a meeting was discussed (null if not)\n6. solution_type — type of solution requested if any (null if not)\n7. language_detected — ISO 639-1 code\n\nOutput ONLY valid JSON. No preamble, no markdown.",
+              "role": "system"
+            },
+            {
+              "content": "Transcript:\n{{$json.text}}\n\nCall SID: {{$('Recording Complete Webhook').first().json.body.CallSid}}"
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 500,
+          "temperature": 0.3
+        }
+      },
+      "id": "8d7c293d-15a3-4a86-951f-6e7c40e03058",
+      "name": "GPT-4o — Analyse Call",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [
+        -512,
+        2008
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "4vQf6EbOxrfAjGO8",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.message?.content\n  || $input.first().json.choices?.[0]?.message?.content\n  || '{}';\n\nlet analysis;\ntry {\n  const cleaned = raw.replace(/```json|```/g, '').trim();\n  analysis = JSON.parse(cleaned);\n} catch(e) {\n  analysis = { summary: raw, intent: 'followup', actions: [], sentiment: 'neutral', booking_details: null, solution_type: null, language_detected: 'en' };\n}\n\nconst hook = $('Recording Complete Webhook').first().json.body;\n\nreturn [{\n  json: {\n    ...analysis,\n    sessionId: hook?.session || 'unknown',\n    callSid: hook?.CallSid,\n    recordingUrl: hook?.RecordingUrl\n  }\n}];"
+      },
+      "id": "5055937d-eb33-43b8-b57b-e474f06ba0e3",
+      "name": "Parse Post-Call Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -160,
+        2008
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.intent}}",
+                    "rightValue": "booking",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "booking"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.intent}}",
+                    "rightValue": "solution",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "solution"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.intent}}",
+                    "rightValue": "followup",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "followup"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "103594cf-65c1-4da9-ac3b-09c82c28ab51",
+      "name": "Route Intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        64,
+        1992
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.cal.com/v1/bookings",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer cal_live_REPLACE_WITH_YOUR_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "eventTypeId",
+              "value": 38472
+            },
+            {
+              "name": "start",
+              "value": "={{$json.booking_details?.datetime || new Date(Date.now() + 86400000).toISOString()}}"
+            },
+            {
+              "name": "name",
+              "value": "={{$('Airtable — Load Session').first()?.json?.fields?.name || 'Contact'}}"
+            },
+            {
+              "name": "email",
+              "value": "={{$('Airtable — Load Session').first()?.json?.fields?.email || ''}}"
+            },
+            {
+              "name": "notes",
+              "value": "=Session: {{$json.sessionId}}. {{$json.summary}}"
+            },
+            {
+              "name": "timeZone",
+              "value": "={{$json.booking_details?.timezone || 'Asia/Beirut'}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "5dd85d50-1095-4e45-9e03-7fd347d2f9d7",
+      "name": "Cal.com — Create Booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        352,
+        1816
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "content": "Generate a professional, detailed solution document based on this post-call analysis. Structure it as:\n\n# Executive Summary\n# Recommended Solution\n# Implementation Steps (numbered, actionable)\n# Expected Outcomes\n# Next Steps\n\nBe specific to the solution type and context provided. Write in a professional B2B tone.",
+              "role": "system"
+            },
+            {
+              "content": "Post-call analysis: {{JSON.stringify($json)}}"
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 800,
+          "temperature": 0.5
+        }
+      },
+      "id": "9be8da00-778f-489e-a1f6-1a15db3e4a82",
+      "name": "GPT-4o — Generate Solution Doc",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [
+        288,
+        2008
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "4vQf6EbOxrfAjGO8",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "id": "cc992994-43de-4235-89b2-cba067f79882",
+      "name": "Merge Delivery Paths",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        640,
+        1984
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{$('Airtable — Load Session').first()?.json?.fields?.email || ''}}",
+        "subject": "=Your Verilyx AI Call Summary — {{new Date().toLocaleDateString('en-GB')}}",
+        "message": "=<html><body style='font-family:sans-serif;max-width:600px;margin:auto;color:#333'><h2 style='color:#4F46E5'>Your Call Summary</h2><p>Hi {{$('Airtable — Load Session').first()?.json?.fields?.name}},</p><p>Thank you for speaking with Aria, our AI assistant. Here's a summary of our conversation:</p><h3>Summary</h3><p>{{$('Parse Post-Call Analysis').first().json.summary}}</p><h3>Action Items</h3><ul>{{($('Parse Post-Call Analysis').first().json.actions||[]).map(a=>'<li>'+a+'</li>').join('')}}</ul>{{$('GPT-4o — Generate Solution Doc').first()?.json?.message?.content ? '<h3>Your Custom Solution</h3><p>'+$('GPT-4o — Generate Solution Doc').first().json.message.content.replace(/\\n/g,'<br/>')+'</p>' : ''}}{{$('Cal.com — Create Booking').first()?.json?.id ? '<h3>Meeting Confirmed</h3><p>Your meeting has been booked. Check your calendar for details.</p>' : ''}}<hr/><p style='color:#888;font-size:12px'>Powered by Verilyx AI · Built on n8n</p></body></html>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "0bb7177a-9923-4d2f-8036-54411861a4ae",
+      "name": "Gmail — Send Call Summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        864,
+        1696
+      ],
+      "webhookId": "c13c66e5-fcb2-4b50-a03a-c4c89e5274f2"
+    },
+    {
+      "parameters": {
+        "from": "+12133456789",
+        "to": "={{$('Airtable — Load Session').first()?.json?.fields?.phone || ''}}",
+        "options": {}
+      },
+      "id": "0b10dc3c-6db6-4dfd-b568-cdbff5ad14c7",
+      "name": "Twilio — Send WhatsApp / SMS",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        864,
+        1888
+      ],
+      "credentials": {
+        "twilioApi": {
+          "id": "Ow9zV4NXhxxPqkmd",
+          "name": "Twilio account"
+        }
+      },
+      "notes": "Uses SMS. For WhatsApp prefix 'To' with 'whatsapp:' and ensure your Twilio number is WhatsApp-enabled."
+    },
+    {
+      "parameters": {
+        "chatId": "-1001847392018",
+        "text": "=🤖 *Call Completed*\n👤 Name: {{$('Airtable — Load Session').first()?.json?.fields?.name}}\n🏢 Company: {{$('Airtable — Load Session').first()?.json?.fields?.company}}\n🎯 Intent: {{$('Parse Post-Call Analysis').first().json.intent}}\n😊 Sentiment: {{$('Parse Post-Call Analysis').first().json.sentiment}}\n📋 Summary: {{$('Parse Post-Call Analysis').first().json.summary}}\n✅ Actions: {{($('Parse Post-Call Analysis').first().json.actions||[]).join(', ')}}\n📞 Session: {{$('Parse Post-Call Analysis').first().json.sessionId}}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "675041b2-5eff-43a2-aa81-1570ccb1399f",
+      "name": "Telegram — Team Notification",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        864,
+        2080
+      ],
+      "webhookId": "5a87e1e2-5839-4d8c-a63b-aaa6403f0b4f",
+      "credentials": {
+        "telegramApi": {
+          "id": "7Tg6EVZGBT3C8keC",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "message"
+      },
+      "id": "5b8d4bb7-7cf8-4aaf-8a49-144758f28bd4",
+      "name": "Slack — Team Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        864,
+        2272
+      ],
+      "webhookId": "9bd5ebdd-f1cc-4d0e-ab6c-e9b6495ab8c0",
+      "credentials": {
+        "slackApi": {
+          "id": "E8gAv5Go8jvCQxxw",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "appX7mKpNqRsT3uVwY9z",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblCalls2024VoiceAgent",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "call_status": "completed",
+            "summary": "={{$('Parse Post-Call Analysis').first().json.summary}}",
+            "intent": "={{$('Parse Post-Call Analysis').first().json.intent}}",
+            "sentiment": "={{$('Parse Post-Call Analysis').first().json.sentiment}}",
+            "actions": "={{JSON.stringify($('Parse Post-Call Analysis').first().json.actions)}}",
+            "recording_url": "={{$('Parse Post-Call Analysis').first().json.recordingUrl}}",
+            "solution_type": "={{$('Parse Post-Call Analysis').first().json.solution_type || 'none'}}",
+            "email_sent": true,
+            "whatsapp_sent": true,
+            "completed_at": "={{new Date().toISOString()}}"
+          }
+        },
+        "options": {}
+      },
+      "id": "1cd99704-fe51-423d-9f65-639b6db7ef41",
+      "name": "Airtable — Final Record Update",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1088,
+        2008
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "USPvLXMy9kdZopCG",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "emailVerifier",
+        "email": "={{$('Validate & Normalize Input').first().json.email}}"
+      },
+      "type": "n8n-nodes-base.hunter",
+      "typeVersion": 1,
+      "position": [
+        -288,
+        624
+      ],
+      "id": "cc3ca0f1-e2e0-4202-8db5-2da2025f78f9",
+      "name": "Hunter",
+      "credentials": {
+        "hunterApi": {
+          "id": "uOEMhU4FZJGH8ABF",
+          "name": "Hunter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "query": "={{$('Validate & Normalize Input').first().json.businessType + ' company ' + $('Validate & Normalize Input').first().json.name + ' services products'}}",
+        "options": {}
+      },
+      "type": "@tavily/n8n-nodes-tavily.tavily",
+      "typeVersion": 1,
+      "position": [
+        -288,
+        -48
+      ],
+      "id": "f9a87419-5d4a-4e17-92b5-e011a8d06544",
+      "name": "Search",
+      "credentials": {
+        "tavilyApi": {
+          "id": "yp2eEgCmIPqNqlvr",
+          "name": "Tavily account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "Crawling",
+        "operation": "crawl",
+        "prompt": "={{$('Validate & Normalize Input').first().json.website}}",
+        "crawlOptions": {},
+        "requestOptions": {}
+      },
+      "type": "@mendable/n8n-nodes-firecrawl.firecrawl",
+      "typeVersion": 1,
+      "position": [
+        -288,
+        240
+      ],
+      "id": "257af057-bf68-4d57-b667-cbd2d3b402eb",
+      "name": "Crawl a website and scrape all pages",
+      "credentials": {
+        "firecrawlApi": {
+          "id": "w4Vtz5DJSGMwWn2C",
+          "name": "Firecrawl account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "speech",
+        "voice": {
+          "__rl": true,
+          "value": "9BWni532UPOlH",
+          "mode": "id"
+        },
+        "text": "={{$('AI Agent — Conversational Turn').first().json.output.replace('END_CALL','').trim()}}",
+        "additionalOptions": {},
+        "requestOptions": {}
+      },
+      "type": "@elevenlabs/n8n-nodes-elevenlabs.elevenLabs",
+      "typeVersion": 1,
+      "position": [
+        656,
+        1464
+      ],
+      "id": "aad25038-7da5-4686-83d1-bb71c3b999d0",
+      "name": "Convert text to speech",
+      "credentials": {
+        "elevenLabsApi": {
+          "id": "KPaOlVATSoOaBSq9",
+          "name": "ElevenLabs account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "speech",
+        "voice": {
+          "__rl": true,
+          "value": "9BWni532UPOlH",
+          "mode": "id"
+        },
+        "text": "={{$('AI Agent — Conversational Turn').first().json.output.replace('END_CALL','').trim()}}",
+        "additionalOptions": {},
+        "requestOptions": {}
+      },
+      "type": "@elevenlabs/n8n-nodes-elevenlabs.elevenLabs",
+      "typeVersion": 1,
+      "position": [
+        -736,
+        2008
+      ],
+      "id": "13ded4cf-f3ca-4f2a-a5f0-04d971379a15",
+      "name": "Convert text to speech1",
+      "credentials": {
+        "elevenLabsApi": {
+          "id": "KPaOlVATSoOaBSq9",
+          "name": "ElevenLabs account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Form Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Respond to Form Immediately",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route: Has Website?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Has Website?": {
+      "main": [
+        [
+          {
+            "node": "Apollo — Enrich Lead",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Hunter",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge Enrichment Data",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Search",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Crawl a website and scrape all pages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge Enrichment Data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Enrichment Data": {
+      "main": [
+        [
+          {
+            "node": "Build Business Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Business Context": {
+      "main": [
+        [
+          {
+            "node": "Generate AI Call Script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate AI Call Script": {
+      "main": [
+        [
+          {
+            "node": "Parse Call Script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Call Script": {
+      "main": [
+        [
+          {
+            "node": "ElevenLabs — Create TTS Opening",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ElevenLabs — Create TTS Opening": {
+      "main": [
+        [
+          {
+            "node": "Upload Audio to S3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Audio to S3": {
+      "main": [
+        [
+          {
+            "node": "Twilio — Make Outbound Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio — Make Outbound Call": {
+      "main": [
+        [
+          {
+            "node": "Airtable — Save Call Initiated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Status Webhook": {
+      "main": [
+        [
+          {
+            "node": "Route Call Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Call Outcome": {
+      "main": [
+        [],
+        [
+          {
+            "node": "No-Answer: Wait 30min",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twilio — Busy SMS Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No-Answer: Wait 30min": {
+      "main": [
+        [
+          {
+            "node": "Twilio — Retry Call (Attempt 2)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio — Busy SMS Fallback": {
+      "main": [
+        [
+          {
+            "node": "Airtable — Update Failed Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inbound Call Turn Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Turn Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Turn Input": {
+      "main": [
+        [
+          {
+            "node": "Airtable — Load Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Airtable — Load Session": {
+      "main": [
+        [
+          {
+            "node": "Build Agent Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Agent Context": {
+      "main": [
+        [
+          {
+            "node": "AI Agent — Conversational Turn",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent — Conversational Turn": {
+      "main": [
+        [
+          {
+            "node": "Airtable — Log Turn",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Convert text to speech",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI GPT-4o Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent — Conversational Turn",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conversation Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent — Conversational Turn",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: Search Web (Tavily)": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent — Conversational Turn",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: Book Appointment (Cal.com)": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent — Conversational Turn",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: Generate Solution": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent — Conversational Turn",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Turn Audio to S3": {
+      "main": [
+        [
+          {
+            "node": "Build TwiML Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build TwiML Response": {
+      "main": [
+        [
+          {
+            "node": "Respond TwiML to Twilio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recording Complete Webhook": {
+      "main": [
+        [
+          {
+            "node": "Convert text to speech1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-4o — Analyse Call": {
+      "main": [
+        [
+          {
+            "node": "Parse Post-Call Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Post-Call Analysis": {
+      "main": [
+        [
+          {
+            "node": "Route Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Intent": {
+      "main": [
+        [
+          {
+            "node": "Cal.com — Create Booking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GPT-4o — Generate Solution Doc",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Delivery Paths",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cal.com — Create Booking": {
+      "main": [
+        [
+          {
+            "node": "Merge Delivery Paths",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-4o — Generate Solution Doc": {
+      "main": [
+        [
+          {
+            "node": "Merge Delivery Paths",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Delivery Paths": {
+      "main": [
+        [
+          {
+            "node": "Gmail — Send Call Summary",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Twilio — Send WhatsApp / SMS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Telegram — Team Notification",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack — Team Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail — Send Call Summary": {
+      "main": [
+        [
+          {
+            "node": "Airtable — Final Record Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio — Send WhatsApp / SMS": {
+      "main": [
+        [
+          {
+            "node": "Airtable — Final Record Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram — Team Notification": {
+      "main": [
+        [
+          {
+            "node": "Airtable — Final Record Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Team Alert": {
+      "main": [
+        [
+          {
+            "node": "Airtable — Final Record Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crawl a website and scrape all pages": {
+      "main": [
+        [
+          {
+            "node": "Merge Enrichment Data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Convert text to speech": {
+      "main": [
+        [
+          {
+            "node": "Upload Turn Audio to S3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert text to speech1": {
+      "main": [
+        [
+          {
+            "node": "GPT-4o — Analyse Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "676fdfcd9f3d3b48c46986cee7d16233c42910971188dac428043bd837453ee8"
+  }
+}
